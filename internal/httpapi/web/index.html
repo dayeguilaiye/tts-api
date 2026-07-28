@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Edge TTS</title>
+    <link rel="stylesheet" href="/app.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">EDGE TTS SERVICE</p>
+        <h1>声音配置与试听</h1>
+        <p class="intro">配置会立即写入服务使用的 YAML 文件；试听参数只在当前页面生效，不会修改配置。</p>
+      </header>
+
+      <p id="notice" class="notice" hidden></p>
+
+      <section class="panel">
+        <div class="section-heading">
+          <div><p class="kicker">PERSISTENT CONFIGURATION</p><h2>默认声音配置</h2></div>
+          <span class="tag">写入 YAML</span>
+        </div>
+        <form id="config-form" class="form-grid">
+          <label class="wide">声音
+            <select id="config-voice" data-testid="config-voice" required></select>
+            <small>Edge 提供的神经音色。未选择时，未指定 voice 的合成请求会失败。</small>
+          </label>
+          <label>语速 <span class="value" id="config-rate-value"></span>
+            <input id="config-rate" type="range" min="-100" max="100" step="1">
+            <small>控制朗读快慢；建议 −50% 到 +50%，0% 为原始语速。</small>
+          </label>
+          <label>音量 <span class="value" id="config-volume-value"></span>
+            <input id="config-volume" type="range" min="-100" max="100" step="1">
+            <small>控制输出响度；建议 −50% 到 +50%，0% 为原始音量。</small>
+          </label>
+          <label>音调 <span class="value" id="config-pitch-value"></span>
+            <input id="config-pitch" type="range" min="-100" max="100" step="1">
+            <small>控制音高；单位 Hz，建议 −50Hz 到 +50Hz，0Hz 为原始音调。</small>
+          </label>
+          <div class="actions wide"><button data-testid="save-config" type="submit">保存默认配置</button></div>
+        </form>
+      </section>
+
+      <section class="panel accent">
+        <div class="section-heading">
+          <div><p class="kicker">ONE-OFF PREVIEW</p><h2>试听</h2></div>
+          <span class="tag">不保存</span>
+        </div>
+        <form id="test-form" class="form-grid">
+          <label class="wide">试听文本
+            <textarea id="test-text" rows="4">你好，欢迎使用 Edge TTS 服务。你可以在这里调整声音、语速、音量和音调，然后立即试听效果。</textarea>
+          </label>
+          <label class="wide">声音
+            <select id="test-voice" data-testid="test-voice" required></select>
+          </label>
+          <label>语速 <span class="value" id="test-rate-value"></span>
+            <input id="test-rate" type="range" min="-100" max="100" step="1">
+          </label>
+          <label>音量 <span class="value" id="test-volume-value"></span>
+            <input id="test-volume" type="range" min="-100" max="100" step="1">
+          </label>
+          <label>音调 <span class="value" id="test-pitch-value"></span>
+            <input id="test-pitch" type="range" min="-100" max="100" step="1">
+          </label>
+          <div class="actions wide"><button id="test-button" data-testid="test-button" type="submit">生成并播放</button></div>
+        </form>
+        <audio id="player" controls preload="none"></audio>
+      </section>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>
