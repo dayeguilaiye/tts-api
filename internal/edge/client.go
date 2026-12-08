@@ -26,7 +26,8 @@ import (
 const (
 	trustedClientToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4"
 	chromiumVersion    = "143.0.3650.75"
-	baseURL            = "speech.platform.bing.com/consumer/speech/synthesize/readaloud"
+	voicesURL          = "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list"
+	synthesisURL       = "wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1"
 	maxTextBytes       = 4096
 )
 
@@ -137,13 +138,12 @@ func (c *Client) synthesizeChunk(ctx context.Context, request Request, text stri
 // ListVoices always reads Edge's current voice list; callers intentionally do
 // not receive a cached result.
 func (c *Client) ListVoices(ctx context.Context) ([]Voice, error) {
-	endpoint := "https://" + baseURL + "/voices/list"
 	query := url.Values{}
 	query.Set("trustedclienttoken", trustedClientToken)
 	query.Set("Sec-MS-GEC", secMSGEC(time.Now()))
 	query.Set("Sec-MS-GEC-Version", "1-"+chromiumVersion)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, voicesURL+"?"+query.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -170,11 +170,11 @@ func (c *Client) ListVoices(ctx context.Context) ([]Voice, error) {
 
 func websocketURL() string {
 	query := url.Values{}
-	query.Set("TrustedClientToken", trustedClientToken)
+	query.Set("Ocp-Apim-Subscription-Key", trustedClientToken)
 	query.Set("ConnectionId", randomHex(16))
 	query.Set("Sec-MS-GEC", secMSGEC(time.Now()))
 	query.Set("Sec-MS-GEC-Version", "1-"+chromiumVersion)
-	return "wss://" + baseURL + "/edge/v1?" + query.Encode()
+	return synthesisURL + "?" + query.Encode()
 }
 
 func edgeHeaders() http.Header {

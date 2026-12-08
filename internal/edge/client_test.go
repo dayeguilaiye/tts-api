@@ -1,10 +1,24 @@
 package edge
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWebSocketURLUsesEdgeSynthesisEndpoint(t *testing.T) {
+	endpoint, err := url.Parse(websocketURL())
+	if err != nil {
+		t.Fatalf("parse Edge synthesis URL: %v", err)
+	}
+	if endpoint.Scheme != "wss" || endpoint.Host != "api.msedgeservices.com" || endpoint.Path != "/tts/cognitiveservices/websocket/v1" {
+		t.Errorf("unexpected Edge synthesis endpoint: %s://%s%s", endpoint.Scheme, endpoint.Host, endpoint.Path)
+	}
+	if endpoint.Query().Get("Ocp-Apim-Subscription-Key") != trustedClientToken {
+		t.Error("missing Edge client token in the synthesis query")
+	}
+}
 
 func TestSecMSGECIsStableWithinFiveMinuteWindow(t *testing.T) {
 	base := mustTime(t, "2026-07-28T10:00:01Z")
