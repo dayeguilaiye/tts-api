@@ -1,0 +1,39 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tts-api-deployer
+  namespace: default
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tts-api-deployer
+  namespace: default
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [tts-api-deployment]
+    verbs: [get, list, watch, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tts-api-deployer
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tts-api-deployer
+subjects:
+  - kind: ServiceAccount
+    name: tts-api-deployer
+    namespace: default
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tts-api-deployer-token
+  namespace: default
+  annotations:
+    kubernetes.io/service-account.name: tts-api-deployer
+type: kubernetes.io/service-account-token
