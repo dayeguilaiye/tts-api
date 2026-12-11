@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -20,6 +21,7 @@ func main() {
 	configPath := flag.String("config", valueFromEnv("CONFIG_PATH", "/data/config.yaml"), "path to the persistent YAML configuration file")
 	address := flag.String("listen", valueFromEnv("LISTEN_ADDR", ":8080"), "HTTP listen address")
 	flag.Parse()
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
 	store, err := config.Load(*configPath)
 	if err != nil {

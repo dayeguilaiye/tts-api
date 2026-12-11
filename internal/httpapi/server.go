@@ -4,12 +4,15 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -77,6 +80,7 @@ func (s *Server) handlePutConfig(writer http.ResponseWriter, request *http.Reque
 func (s *Server) handleVoices(writer http.ResponseWriter, request *http.Request) {
 	voices, err := s.client.ListVoices(request.Context())
 	if err != nil {
+		slog.Warn("list voices failed", "err", err)
 		writeError(writer, http.StatusBadGateway, err)
 		return
 	}
@@ -92,10 +96,31 @@ type ttsInput struct {
 }
 
 func (s *Server) handleTTS(writer http.ResponseWriter, request *http.Request) {
+	requestID := newRequestID()
+	started := time.Now()
+	status, textBytes, audioBytes := http.StatusOK, 0, 0
+	var failure error
+	defer func() {
+		attrs := []any{"req", requestID, "status", status, "text_bytes", textBytes,
+			"audio_bytes", audioBytes, "duration_ms", time.Since(started).Milliseconds()}
+		if failure != nil {
+			slog.Warn("tts request failed", append(attrs, "err", failure)...)
+			return
+		}
+		slog.Info("tts request", attrs...)
+	}()
+	fail := func(code int, err error) {
+		status, failure = code, err
+		writeError(writer, code, err)
+	}
+
 	input, err := decodeTTSInput(request)
 	if err != nil {
-		writeError(writer, http.StatusBadRequest, err)
+		fail(http.StatusBadRequest, err)
 		return
+	}
+	if input.Text != nil {
+		textBytes = len(*input.Text)
 	}
 	active := s.store.Get()
 	if input.Voice != nil {
@@ -111,29 +136,31 @@ func (s *Server) handleTTS(writer http.ResponseWriter, request *http.Request) {
 		active.Pitch = strings.TrimSpace(*input.Pitch)
 	}
 	if err := config.ValidateProsody(active); err != nil {
-		writeError(writer, http.StatusBadRequest, err)
+		fail(http.StatusBadRequest, err)
 		return
 	}
 	if active.Voice == "" {
-		writeError(writer, http.StatusBadRequest, errors.New("voice is not configured; set it through PUT /api/config or provide voice in this request"))
+		fail(http.StatusBadRequest, errors.New("voice is not configured; set it through PUT /api/config or provide voice in this request"))
 		return
 	}
 	if input.Text == nil || strings.TrimSpace(*input.Text) == "" {
-		writeError(writer, http.StatusBadRequest, errors.New("text must not be empty"))
+		fail(http.StatusBadRequest, errors.New("text must not be empty"))
 		return
 	}
 
-	started := false
+	wroteHeader := false
 	err = s.client.Synthesize(request.Context(), edge.Request{
-		Text: *input.Text, Voice: active.Voice, Rate: active.Rate, Volume: active.Volume, Pitch: active.Pitch,
+		ID: requestID, Text: *input.Text, Voice: active.Voice, Rate: active.Rate, Volume: active.Volume, Pitch: active.Pitch,
 	}, func(audio []byte) error {
-		if !started {
-			started = true
+		if !wroteHeader {
+			wroteHeader = true
 			writer.Header().Set("Content-Type", "audio/mpeg")
 			writer.Header().Set("Cache-Control", "no-store")
 			writer.WriteHeader(http.StatusOK)
 		}
-		if _, err := writer.Write(audio); err != nil {
+		n, err := writer.Write(audio)
+		audioBytes += n
+		if err != nil {
 			return err
 		}
 		if flusher, ok := writer.(http.Flusher); ok {
@@ -141,9 +168,22 @@ func (s *Server) handleTTS(writer http.ResponseWriter, request *http.Request) {
 		}
 		return nil
 	})
-	if err != nil && !started {
-		writeError(writer, http.StatusBadGateway, err)
+	switch {
+	case err == nil:
+	case wroteHeader:
+		// Headers are gone; the caller sees a truncated body.
+		failure = fmt.Errorf("after partial audio: %w", err)
+	case request.Context().Err() != nil:
+		status, failure = 499, err // client closed the request; nobody reads a reply
+	default:
+		fail(http.StatusBadGateway, err)
 	}
+}
+
+func newRequestID() string {
+	data := make([]byte, 4)
+	_, _ = rand.Read(data)
+	return hex.EncodeToString(data)
 }
 
 func decodeTTSInput(request *http.Request) (ttsInput, error) {

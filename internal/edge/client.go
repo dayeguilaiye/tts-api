@@ -12,15 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"nhooyr.io/websocket"
 )
 
 const (
@@ -37,6 +34,7 @@ var (
 )
 
 type Request struct {
+	ID     string // correlates log lines of one HTTP request; never sent upstream
 	Text   string
 	Voice  string
 	Rate   string
@@ -50,14 +48,29 @@ type Voice map[string]any
 
 type Client struct {
 	httpClient *http.Client
+	endpoint   string
+	backoff    func(attempt int, err *TurnError) time.Duration
+
+	lock    chan struct{} // serializes turns on the shared connection
+	session *session      // guarded by lock
 }
 
 func NewClient() *Client {
-	return &Client{httpClient: &http.Client{Timeout: 30 * time.Second}}
+	return newClient(synthesisURL, defaultBackoff)
 }
 
-// Synthesize calls write for every MP3 payload received. It never buffers the
-// whole audio file, allowing an HTTP handler to stream it to its caller.
+func newClient(endpoint string, backoff func(int, *TurnError) time.Duration) *Client {
+	return &Client{
+		httpClient: &http.Client{Timeout: 30 * time.Second},
+		endpoint:   endpoint,
+		backoff:    backoff,
+		lock:       make(chan struct{}, 1),
+	}
+}
+
+// Synthesize calls write once per text chunk (up to 4 KB of text) with that
+// chunk's complete MP3 audio. Chunks are retried as a whole, so a caller never
+// receives a partial or duplicated paragraph.
 func (c *Client) Synthesize(ctx context.Context, request Request, write func([]byte) error) error {
 	if strings.TrimSpace(request.Text) == "" {
 		return errors.New("text must not be empty")
@@ -72,11 +85,17 @@ func (c *Client) Synthesize(ctx context.Context, request Request, write func([]b
 	}
 	anyAudio := false
 	for _, text := range chunks {
-		received, err := c.synthesizeChunk(ctx, request, text, write)
+		audio, err := c.synthesizeChunk(ctx, request, text)
 		if err != nil {
 			return err
 		}
-		anyAudio = anyAudio || received
+		if len(audio) == 0 {
+			continue
+		}
+		anyAudio = true
+		if err := write(audio); err != nil {
+			return &WriteError{Err: err}
+		}
 	}
 	if !anyAudio {
 		return ErrNoAudio
@@ -84,56 +103,12 @@ func (c *Client) Synthesize(ctx context.Context, request Request, write func([]b
 	return nil
 }
 
-func (c *Client) synthesizeChunk(ctx context.Context, request Request, text string, write func([]byte) error) (bool, error) {
-	wsURL := websocketURL()
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPHeader:      edgeHeaders(),
-		CompressionMode: websocket.CompressionContextTakeover,
-	})
-	if err != nil {
-		return false, fmt.Errorf("connect to Edge TTS: %w", err)
-	}
-	defer conn.Close(websocket.StatusNormalClosure, "done")
+// WriteError reports that the caller's writer failed, usually because the
+// HTTP client went away.
+type WriteError struct{ Err error }
 
-	if err := conn.Write(ctx, websocket.MessageText, []byte(speechConfig())); err != nil {
-		return false, fmt.Errorf("send speech config: %w", err)
-	}
-	if err := conn.Write(ctx, websocket.MessageText, []byte(ssmlMessage(text, request))); err != nil {
-		return false, fmt.Errorf("send SSML: %w", err)
-	}
-
-	audioReceived := false
-	for {
-		messageType, reader, err := conn.Reader(ctx)
-		if err != nil {
-			if websocket.CloseStatus(err) != -1 {
-				break
-			}
-			return audioReceived, fmt.Errorf("read Edge response: %w", err)
-		}
-		data, err := io.ReadAll(reader)
-		if err != nil {
-			return audioReceived, fmt.Errorf("read Edge frame: %w", err)
-		}
-
-		switch messageType {
-		case websocket.MessageText:
-			if strings.Contains(string(data), "Path:turn.end") {
-				return audioReceived, nil
-			}
-		case websocket.MessageBinary:
-			audio, ok := binaryAudio(data)
-			if !ok {
-				continue // Edge sends a final empty binary frame.
-			}
-			audioReceived = true
-			if err := write(audio); err != nil {
-				return audioReceived, err
-			}
-		}
-	}
-	return audioReceived, nil
-}
+func (e *WriteError) Error() string { return "write audio: " + e.Err.Error() }
+func (e *WriteError) Unwrap() error { return e.Err }
 
 // ListVoices always reads Edge's current voice list; callers intentionally do
 // not receive a cached result.
@@ -168,13 +143,13 @@ func (c *Client) ListVoices(ctx context.Context) ([]Voice, error) {
 	return voices, nil
 }
 
-func websocketURL() string {
+func websocketURL(endpoint, connectionID string) string {
 	query := url.Values{}
 	query.Set("Ocp-Apim-Subscription-Key", trustedClientToken)
-	query.Set("ConnectionId", randomHex(16))
+	query.Set("ConnectionId", connectionID)
 	query.Set("Sec-MS-GEC", secMSGEC(time.Now()))
 	query.Set("Sec-MS-GEC-Version", "1-"+chromiumVersion)
-	return synthesisURL + "?" + query.Encode()
+	return endpoint + "?" + query.Encode()
 }
 
 func edgeHeaders() http.Header {
@@ -240,18 +215,6 @@ func normalizeVoice(voice string) string {
 		name = name[index+1:]
 	}
 	return "Microsoft Server Speech Text to Speech Voice (" + match[1] + "-" + region + ", " + name + ")"
-}
-
-func binaryAudio(message []byte) ([]byte, bool) {
-	if len(message) < 2 {
-		return nil, false
-	}
-	headerLength := int(message[0])<<8 | int(message[1])
-	start := headerLength + 2
-	if start >= len(message) {
-		return nil, false
-	}
-	return message[start:], true
 }
 
 func splitText(text string, limit int) []string {

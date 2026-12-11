@@ -5,15 +5,20 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"nhooyr.io/websocket"
 )
 
 func TestWebSocketURLUsesEdgeSynthesisEndpoint(t *testing.T) {
-	endpoint, err := url.Parse(websocketURL())
+	endpoint, err := url.Parse(websocketURL(synthesisURL, "ABC"))
 	if err != nil {
 		t.Fatalf("parse Edge synthesis URL: %v", err)
 	}
 	if endpoint.Scheme != "wss" || endpoint.Host != "api.msedgeservices.com" || endpoint.Path != "/tts/cognitiveservices/websocket/v1" {
 		t.Errorf("unexpected Edge synthesis endpoint: %s://%s%s", endpoint.Scheme, endpoint.Host, endpoint.Path)
+	}
+	if endpoint.Query().Get("ConnectionId") != "ABC" {
+		t.Error("missing connection ID in the synthesis query")
 	}
 	if endpoint.Query().Get("Ocp-Apim-Subscription-Key") != trustedClientToken {
 		t.Error("missing Edge client token in the synthesis query")
@@ -36,10 +41,14 @@ func TestNormalizeVoice(t *testing.T) {
 	}
 }
 
-func TestBinaryAudio(t *testing.T) {
-	data, ok := binaryAudio([]byte{0, 5, 'h', 'd', 'r', '\r', '\n', 1, 2})
-	if !ok || string(data) != string([]byte{1, 2}) {
-		t.Fatalf("unexpected binary audio: %v %v", data, ok)
+func TestSplitFrame(t *testing.T) {
+	header, body := splitFrame(websocket.MessageBinary, []byte("\x00\x0cPath:audio\r\n\x01\x02"))
+	if headerValue(header, "path") != "audio" || string(body) != "\x01\x02" {
+		t.Fatalf("unexpected binary frame: %q %v", header, body)
+	}
+	header, _ = splitFrame(websocket.MessageText, []byte("X-RequestId:ab\r\nPath:turn.end\r\n\r\n{}"))
+	if headerValue(header, "X-RequestId") != "ab" || headerValue(header, "Path") != "turn.end" {
+		t.Fatalf("unexpected text frame header: %q", header)
 	}
 }
 
